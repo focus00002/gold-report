@@ -26,10 +26,12 @@ jobs:
       - name: Skip if today's report already exists
         id: check
         run: |
-          today=$(TZ=Asia/Bangkok date +%F)
-          done=$(python3 -c "import json;print(json.load(open('docs/data.json'))['summary']['date'])" 2>/dev/null || true)
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$done" = "$today" ]; then
-            echo "Report for $today already made, skipping."
+          # skip only if today's report was made after 09:15 Bangkok
+          # (the Gold Traders Association posts the first price of the day around 09:00)
+          after=$(TZ=Asia/Bangkok date +%F)" 09:15"
+          made=$(python3 -c "import json;print(json.load(open('docs/data.json'))['summary']['generated_at'])" 2>/dev/null || true)
+          if [ "${{ github.event_name }}" = "schedule" ] && [[ "$made" > "$after" ]]; then
+            echo "Today's report already made at $made, skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 

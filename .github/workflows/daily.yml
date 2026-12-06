@@ -2,8 +2,13 @@ name: Daily gold report
 
 on:
   schedule:
-    - cron: "30 2 * * *"   # 02:30 UTC = 09:30 Bangkok (GitHub may start a few minutes late)
-  workflow_dispatch:        # "Run workflow" button for manual runs
+    # GitHub often starts scheduled runs hours late, so we ask several times.
+    # The first run of the day does the work; later ones skip.
+    - cron: "30 2 * * *"   # 09:30 Bangkok
+    - cron: "10 3 * * *"   # 10:10 Bangkok
+    - cron: "20 4 * * *"   # 11:20 Bangkok
+    - cron: "40 5 * * *"   # 12:40 Bangkok
+  workflow_dispatch:        # "Run workflow" button: always runs
 
 permissions:
   contents: write
@@ -18,16 +23,37 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Skip if today's report already exists
+        id: check
+        run: |
+          today=$(TZ=Asia/Bangkok date +%F)
+          done=$(python3 -c "import json;print(json.load(open('docs/data.json'))['summary']['date'])" 2>/dev/null || true)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$done" = "$today" ]; then
+            echo "Report for $today already made, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v6
+        if: steps.check.outputs.skip != 'true'
         with:
           python-version: "3.11"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - if: steps.check.outputs.skip != 'true'
+        run: pip install -r requirements.txt
 
-      - run: python scripts/update.py
+      - name: Build report (retry up to 3 times)
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          for i in 1 2 3; do
+            python scripts/update.py && exit 0
+            echo "Attempt $i failed, retrying in 60s..."
+            sleep 60
+          done
+          exit 1
 
       - name: Commit new data
+        if: steps.check.outputs.skip != 'true'
         run: |
           git config user.name "gold-bot"
           git config user.email "gold-bot@users.noreply.github.com"

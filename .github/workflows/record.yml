@@ -37,9 +37,19 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: python scripts/record_purchase.py
 
-      - name: Rebuild report
+      - name: Rebuild report (retry up to 3 times)
+        id: rebuild
         if: steps.save.outcome == 'success'
-        run: python scripts/update.py
+        continue-on-error: true   # purchase is still committed; next daily run rebuilds the page
+        run: |
+          for i in 1 2 3; do
+            python scripts/update.py && exit 0
+            echo "Attempt $i failed, retrying in 60s..."
+            sleep 60
+          done
+          echo "" >> result.md
+          echo "⚠️ บันทึกแล้ว แต่หน้าเว็บยังอัปเดตไม่ได้ จะอัปเดตในรอบรายงานประจำวันถัดไป" >> result.md
+          exit 1
 
       - name: Commit
         if: steps.save.outcome == 'success'

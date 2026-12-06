@@ -26,6 +26,7 @@ import csv
 import json
 import math
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -88,11 +89,33 @@ def r(x, n=2):
 
 
 # ------------------------------------------------------------ data fetch ---
+def fetch_close(ticker: str, tries: int = 4) -> pd.Series:
+    """Download one ticker's daily close. Retries, and checks the data is complete and recent.
+    (Downloading both tickers at once used to fail with 'database is locked' in yfinance's
+    cache, leaving one column empty and crashing the report.)"""
+    last_err = None
+    for i in range(tries):
+        try:
+            raw = yf.download(ticker, period="6y", interval="1d", progress=False,
+                              auto_adjust=False, threads=False)
+            close = raw["Close"]
+            if isinstance(close, pd.DataFrame):      # newer yfinance: one column per ticker
+                close = close.iloc[:, 0]
+            close = close.dropna()
+            close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
+            age = (pd.Timestamp.now().normalize() - close.index.max()).days if len(close) else 999
+            if len(close) >= 1000 and age <= 7:
+                return close.sort_index()
+            last_err = f"{len(close)} rows, last {age} days ago"
+        except Exception as e:
+            last_err = repr(e)
+        print(f"download {ticker} attempt {i + 1} failed: {last_err}")
+        time.sleep(10 * (i + 1))
+    raise RuntimeError(f"cannot download {ticker}: {last_err}")
+
+
 def fetch_history() -> pd.DataFrame:
-    raw = yf.download(["GC=F", "THB=X"], period="6y", interval="1d",
-                      progress=False, auto_adjust=False)["Close"]
-    df = raw.rename(columns={"GC=F": "usd_oz", "THB=X": "usdthb"})
-    df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+    df = pd.DataFrame({"usd_oz": fetch_close("GC=F"), "usdthb": fetch_close("THB=X")})
     df = df.sort_index().ffill().dropna()
     df["est"] = df["usd_oz"] * df["usdthb"] * OZ_TO_BAHT
     return df
@@ -197,6 +220,9 @@ def add_levels(s: pd.DataFrame) -> pd.DataFrame:
     s["level"] = float("nan")
     s.loc[ok, "level"] = [score(row)["level"] for _, row in s.loc[ok].iterrows()]
     s["drawdown"] = (s["high52"] - s["price"]) / s["high52"] * 100
+    recent = s["level"].iloc[-400:]
+    if recent.isna().any():   # price history incomplete: stop with a clear message (workflow retries)
+        raise RuntimeError(f"price history incomplete: {int(recent.isna().sum())} recent days have no signal")
     return s
 
 
